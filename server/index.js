@@ -69,7 +69,7 @@ import { refsOfReport, relatedTo } from './attackIndex.js';
 import { isJobId, jobSummary, normalizeDeckRequestType, normalizeDeckSubtype, normalizeDeckTemplate, orphanDeckFiles, pruneJobsMap } from './feedJobs.js';
 import { addKnowledgeItem, normalizeKnowledgeInput } from './knowledge.js';
 import { detectQueryType, sanitizeQuery } from './iocValidation.js';
-import { isEarlyDoc, normalizeCvrf } from './patchTuesday.js';
+import { registerPatchTuesday, MONTHS_TTL } from './patchTuesdayRoutes.js';
 import { createSapPatchService } from './sapPatchService.js';
 import { createOtPatchDay } from './otPatchDay.js';
 import { createAiPatchDay } from './aiPatchDay.js';
@@ -1044,19 +1044,6 @@ const memoryCache = {
         map: null,
         expiresAt: 0,
         ttl: 12 * 60 * 60 * 1000 // 12 hours
-    },
-    patchTuesdayMonths: {
-        data: null,
-        expiresAt: 0,
-        // Doubles as the background refresh interval. The month list is a small
-        // document and is what detects a new Patch Tuesday (and the draft ->
-        // release swap), so this bounds how long a stale month can be served.
-        ttl: 60 * 60 * 1000 // 1 hour
-    },
-    // Per-month normalized Patch Tuesday summaries, keyed by id (e.g. "2026-Jun")
-    patchTuesday: {
-        store: new Map(),
-        ttl: 24 * 60 * 60 * 1000 // 24 hours
     },
     ransomwareVictims: {
         data: null,
@@ -3299,115 +3286,7 @@ app.get('/api/sap-patch', async (req, res) => {
 //  Microsoft Patch Tuesday (MSRC CVRF v3.0) Summary
 // ============================================================
 
-const MSRC_BASE = 'https://api.msrc.microsoft.com/cvrf/v3.0';
-
-// Fetch the live list of monthly "Security Updates" from MSRC and cache it
-async function fetchAndCacheMonths() {
-    const response = await axios.get(`${MSRC_BASE}/updates`, {
-        headers: { Accept: 'application/json' },
-        timeout: 12000
-    });
-    const months = (response.data?.value || [])
-        .filter(m => /Security Updates/i.test(m.DocumentTitle || '') && !isEarlyDoc(m.DocumentTitle))
-        .map(m => ({
-            id: m.ID,
-            title: m.DocumentTitle,
-            initialReleaseDate: m.InitialReleaseDate,
-            currentReleaseDate: m.CurrentReleaseDate
-        }))
-        .sort((a, b) => new Date(b.initialReleaseDate) - new Date(a.initialReleaseDate));
-
-    memoryCache.patchTuesdayMonths.data = months;
-    memoryCache.patchTuesdayMonths.expiresAt = Date.now() + memoryCache.patchTuesdayMonths.ttl;
-    return months;
-}
-
-// Fetch + normalize the CVRF document for one month and cache it.
-// Returns null when the month's document is still the pre-release "Early" draft,
-// which must never be cached or served — doing so lets it masquerade as the real
-// Patch Tuesday for a full TTL after Microsoft swaps in the final document.
-// The entry records currentReleaseDate so callers can detect that swap.
-async function fetchAndCacheSummary(id) {
-    const response = await axios.get(`${MSRC_BASE}/cvrf/${id}`, {
-        headers: { Accept: 'application/json' },
-        timeout: 20000
-    });
-    const summary = normalizeCvrf(response.data);
-    if (isEarlyDoc(summary.title)) return null;
-    cacheSet(
-        memoryCache.patchTuesday.store,
-        id,
-        { data: summary, currentReleaseDate: summary.currentReleaseDate, expiresAt: Date.now() + memoryCache.patchTuesday.ttl },
-        36
-    );
-    return summary;
-}
-
-// Background refresher: keeps the month list current (detects each new Patch
-// Tuesday within one TTL) and re-normalizes the latest month so mid-month
-// revisions by Microsoft are reflected and the cache stays warm.
-async function refreshPatchTuesday() {
-    try {
-        const months = await fetchAndCacheMonths();
-        if (months.length) {
-            await fetchAndCacheSummary(months[0].id);
-            console.log(`[PatchTuesday] Refreshed. Latest month: ${months[0].id}`);
-        }
-    } catch (error) {
-        console.error('Failed to refresh Patch Tuesday data:', error.message);
-    }
-}
-
-// List available Patch Tuesday months
-app.get('/api/patch-tuesday/months', async (req, res) => {
-    const now = Date.now();
-    if (memoryCache.patchTuesdayMonths.data && memoryCache.patchTuesdayMonths.expiresAt > now) {
-        res.set('Cache-Control', 'public, max-age=3600');
-        return res.json(memoryCache.patchTuesdayMonths.data);
-    }
-    try {
-        res.set('Cache-Control', 'public, max-age=3600');
-        res.json(await fetchAndCacheMonths());
-    } catch (error) {
-        const { status, message } = sanitizeError(error);
-        res.status(status).json({ error: message });
-    }
-});
-
-// Normalized summary for a single Patch Tuesday month (e.g. /api/patch-tuesday/2026-Jun)
-app.get('/api/patch-tuesday/:id', async (req, res) => {
-    const id = req.params.id;
-    if (!/^\d{4}-[A-Za-z]{3}$/.test(id)) {
-        return res.status(400).json({ error: 'Invalid month identifier. Expected format YYYY-Mon (e.g. 2026-Jun).' });
-    }
-
-    const now = Date.now();
-    const cached = memoryCache.patchTuesday.store.get(id);
-
-    // A CVRF document mutates in place behind a stable id (draft -> release, then
-    // mid-month revisions), so the id alone is not a sound cache key. The month
-    // list is cheap and carries CurrentReleaseDate: treat it as the validator and
-    // refetch whenever Microsoft has revised the document we cached.
-    const known = memoryCache.patchTuesdayMonths.data?.find(m => m.id === id);
-    const revised = cached && known && cached.currentReleaseDate !== known.currentReleaseDate;
-
-    if (cached && !revised && cached.expiresAt > now) {
-        res.set('Cache-Control', 'public, max-age=3600');
-        return res.json(cached.data);
-    }
-
-    try {
-        const summary = await fetchAndCacheSummary(id);
-        if (!summary) {
-            return res.status(404).json({ error: 'Security updates for this month have not been released yet.' });
-        }
-        res.set('Cache-Control', 'public, max-age=3600');
-        res.json(summary);
-    } catch (error) {
-        const { status, message } = sanitizeError(error);
-        res.status(status).json({ error: message });
-    }
-});
+const refreshPatchTuesday = registerPatchTuesday(app, { http: axios });
 
 // Threat actors catalog (MITRE ATT&CK Groups ∪ MISP galaxy) — built offline by
 // server/scripts/build-actors.mjs into server/data/actors.json. Public.
@@ -3857,6 +3736,6 @@ app.listen(PORT, () => {
     // Prime the Patch Tuesday cache and refresh it so each new monthly release
     // (and mid-month revisions) is picked up automatically.
     refreshPatchTuesday();
-    setInterval(refreshPatchTuesday, memoryCache.patchTuesdayMonths.ttl);
+    setInterval(refreshPatchTuesday, MONTHS_TTL);
     scheduleDailyEdition();
 });

@@ -80,12 +80,13 @@ const PatchTuesday = () => {
 
     const [params, setParams] = useSearchParams();
     const [tab, setTab] = useState("advisories"), [revision, setRevision] = useState(0);
+    const [monthsRevision, setMonthsRevision] = useState(0);
     const [months, setMonths] = useState<PatchTuesdayMonth[]>([]);
     const [selectedId, setSelectedId] = useState<string>("");
     const [summary, setSummary] = useState<PatchTuesdaySummary | null>(null);
     const [loadingMonths, setLoadingMonths] = useState(true);
     const [loadingSummary, setLoadingSummary] = useState(false);
-    const [error, setError] = useState<string | null>(null);
+    const [error, setError] = useState<"months" | "summary" | null>(null);
     const [exporting, setExporting] = useState<ExportKind | null>(null);
 
     // CVE explorer filters
@@ -101,20 +102,32 @@ const PatchTuesday = () => {
     const [showUpstream, setShowUpstream] = useState(false);
     const PAGE_SIZE = 25;
 
-    // Load available Patch Tuesday months once
+    // Retry the catalog itself if the initial request failed before a month was selected.
     useEffect(() => {
+        let cancelled = false;
+        setLoadingMonths(true);
+        setError(null);
         (async () => {
             try {
                 const list = await fetchPatchTuesdayMonths();
+                if (cancelled) return;
+                if (!list.length) throw new Error("Empty MSRC catalog");
                 setMonths(list);
-                if (list.length) { const requested = new URLSearchParams(window.location.search).get('month'); setSelectedId(list.find(m => msrcPatchMonth(m.id) === requested)?.id || list[0].id); }
-            } catch (e) {
-                setError(e instanceof Error ? e.message : "Failed to load months");
+                const requested = new URLSearchParams(window.location.search).get('month');
+                setSelectedId(list.find(m => msrcPatchMonth(m.id) === requested)?.id || list[0].id);
+            } catch {
+                if (!cancelled) setError("months");
             } finally {
-                setLoadingMonths(false);
+                if (!cancelled) setLoadingMonths(false);
             }
         })();
-    }, []);
+        return () => { cancelled = true; };
+    }, [monthsRevision]);
+
+    const refresh = () => {
+        if (selectedId) setRevision(v => v + 1);
+        else setMonthsRevision(v => v + 1);
+    };
 
     useEffect(() => { const requested = params.get('month'); const entry = months.find(m => msrcPatchMonth(m.id) === requested); if (entry) setSelectedId(entry.id); }, [months, params]);
     const selectedMonth = msrcPatchMonth(selectedId);
@@ -129,10 +142,10 @@ const PatchTuesday = () => {
             try {
                 const data = await fetchPatchTuesdaySummary(selectedId);
                 if (!cancelled) setSummary(data);
-            } catch (e) {
+            } catch {
                 if (!cancelled) {
                     setSummary(null);
-                    setError(e instanceof Error ? e.message : "Failed to load summary");
+                    setError("summary");
                 }
             } finally {
                 if (!cancelled) setLoadingSummary(false);
@@ -288,15 +301,18 @@ const PatchTuesday = () => {
             <div className="min-w-0">
                 <div className="space-y-5">
                     <div className="page-head"><div><h1 className="page-title">{isPt ? 'Patch Tuesday Microsoft' : 'Microsoft Patch Tuesday'}</h1><p className="page-lede">{isPt ? 'Correções Microsoft organizadas por mês, com CVEs, exploração conhecida e referências oficiais do MSRC.' : 'Monthly Microsoft fixes with CVEs, known exploitation and official MSRC references.'}</p></div></div>
-                    <PatchDayToolbar month={selectedMonth} availableMonths={months.map(m => msrcPatchMonth(m.id)).filter(Boolean)} onMonthChange={chooseMonth} onRefresh={() => setRevision(v => v + 1)} loading={loadingMonths || loadingSummary} pt={isPt} actions={<>
+                    <PatchDayToolbar month={selectedMonth} availableMonths={months.map(m => msrcPatchMonth(m.id)).filter(Boolean)} onMonthChange={chooseMonth} onRefresh={refresh} loading={loadingMonths || loadingSummary} pt={isPt} actions={<>
                         <Button disabled={!summary || loadingSummary || !!exporting} onClick={() => void runExport('xlsx')}><Download className="h-4 w-4" />{exporting === 'xlsx' ? (isPt ? 'Preparando…' : 'Preparing…') : (isPt ? 'Relatório Excel' : 'Excel report')}</Button>
                         <DropdownMenu><DropdownMenuTrigger asChild><Button variant="outline" disabled={!summary || loadingSummary || !!exporting}>{isPt ? 'Mais formatos' : 'More formats'}</Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem onClick={() => void runExport('pdf')}>PDF</DropdownMenuItem><DropdownMenuItem onClick={() => void runExport('pptx')}>PowerPoint</DropdownMenuItem><DropdownMenuItem onClick={() => void runExport('json')}>JSON (CTIFLOW)</DropdownMenuItem></DropdownMenuContent></DropdownMenu>
                     </>} />
                     {/* Error state */}
                     {error && !loadingSummary && (
-                        <div className="flex items-center gap-3 p-4 rounded-lg border border-red-500/20 bg-red-500/5 text-sm text-red-500">
+                        <div role="alert" className="flex items-center gap-3 p-4 rounded-lg border border-red-500/20 bg-red-500/5 text-sm text-red-500">
                             <AlertCircle className="h-5 w-5 shrink-0" />
-                            <span>{error}</span>
+                            <span>{error === "months"
+                                ? (isPt ? "Não foi possível carregar a lista de meses da Microsoft." : "Could not load the list of months from Microsoft.")
+                                : (isPt ? "Não foi possível carregar o resumo do mês selecionado." : "Could not load the selected month's summary.")}
+                                {" "}{isPt ? "Clique em “Atualizar dados” para tentar novamente." : "Click “Refresh data” to try again."}</span>
                         </div>
                     )}
 
