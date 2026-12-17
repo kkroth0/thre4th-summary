@@ -5,11 +5,16 @@ export async function onRequestGet({ params }) {
   const month = /^20\d\d-(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)$/.test(key);
   if (key !== 'months' && !month) return new Response(null, { status: 400 });
   const path = month ? 'cvrf/' + key : 'updates';
-  const upstream = await fetch('https://api.msrc.microsoft.com/cvrf/v3.0/' + path, {
-    headers: { Accept: 'application/json' },
-    redirect: 'error',
-    cf: { cacheEverything: true, cacheTtlByStatus: { '200': 300, '201-599': -1 } }
-  });
+  let upstream;
+  try {
+    upstream = await fetch('https://api.msrc.microsoft.com/cvrf/v3.0/' + path, {
+      headers: { Accept: 'application/json' },
+      redirect: 'manual',
+      cf: { cacheEverything: true, cacheTtlByStatus: { '200': 300, '201-599': -1 } }
+    });
+  } catch {
+    return new Response(null, { status: 502, headers: { 'Cache-Control': 'no-store' } });
+  }
   if (upstream.status !== 200 || !/^application\/json\b/i.test(upstream.headers.get('content-type') || '')) {
     return new Response(null, {
       status: [404, 429].includes(upstream.status) ? upstream.status : 502,

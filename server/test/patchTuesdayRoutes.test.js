@@ -109,7 +109,9 @@ test('edge fallback only streams official JSON and never forwards client credent
     t.mock.method(globalThis, 'fetch', async (url, options) => {
         calls.push(url);
         assert.deepEqual(options.headers, { Accept: 'application/json' });
-        assert.equal(options.redirect, 'error');
+        assert.equal(options.redirect, 'manual');
+        if (calls.length === 4) return Response.redirect('https://example.com');
+        if (calls.length === 5) throw new Error('network failure');
         if (calls.length > 2) return new Response('<html>Unavailable</html>');
         return Response.json(url.endsWith('/updates') ? months() : doc());
     });
@@ -121,5 +123,5 @@ test('edge fallback only streams official JSON and never forwards client credent
     assert.deepEqual(await (await read(id)).json(), doc());
     assert.deepEqual(calls, ['https://api.msrc.microsoft.com/cvrf/v3.0/updates',
         'https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec']);
-    assert.equal((await read(id)).status, 502);
+    for (let i = 0; i < 3; i++) assert.equal((await read(id)).status, 502);
 });
