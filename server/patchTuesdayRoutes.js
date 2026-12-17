@@ -6,7 +6,7 @@ export const MONTHS_TTL = 60 * 60 * 1000;
 const SUMMARY_TTL = 24 * MONTHS_TTL;
 const MONTH_ID = /^\d{4}-(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)$/i;
 
-function parseMonths(data) {
+export function parseMonths(data) {
     const updates = Array.isArray(data?.value) ? data.value : [];
     const months = updates
         .filter(m => MONTH_ID.test(m?.ID) && /Security Updates/i.test(m.DocumentTitle) && !isEarlyDoc(m.DocumentTitle))
@@ -21,7 +21,7 @@ function parseMonths(data) {
     return months;
 }
 
-function parseSummary(doc, id) {
+export function parseSummary(doc, id) {
     if (isEarlyDoc(doc?.DocumentTitle?.Value)) return null;
     if (doc?.DocumentTracking?.Identification?.ID?.Value?.toLowerCase() !== id.toLowerCase()
         || !doc.DocumentTitle?.Value || !Array.isArray(doc.Vulnerability)) {

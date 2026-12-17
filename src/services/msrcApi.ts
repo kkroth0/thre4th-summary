@@ -1,6 +1,6 @@
 // Microsoft Patch Tuesday (MSRC CVRF v3.0) client service.
-// Data is fetched through the backend proxy at /api/patch-tuesday/* which
-// normalizes the raw CVRF document into the compact shapes below.
+// Prefer compact summaries from the API. If the VPS is slow, use the same
+// public Microsoft data through Pages and normalize it in a worker.
 
 export interface PatchTuesdayMonth {
     id: string; // e.g. "2026-Jun"
@@ -61,25 +61,55 @@ export interface PatchTuesdaySummary {
     vulnerabilities: PatchVulnerability[];
 }
 
-const handle = async <T>(res: Response): Promise<T> => {
-    if (!res.ok) {
-        let detail = '';
-        try {
-            detail = (await res.json())?.error || '';
-        } catch {
-            /* ignore */
-        }
-        throw new Error(detail || `Request failed (${res.status})`);
-    }
-    return res.json() as Promise<T>;
-};
+function load<T>(key: string): Promise<T> {
+    const controller = new AbortController();
+    let worker: Worker | undefined;
+    let fallbackStarted = false;
+    let primaryFailed = false;
+    let fallbackFailed = false;
+    let slow: ReturnType<typeof setTimeout>, deadline: ReturnType<typeof setTimeout>;
 
-export const fetchPatchTuesdayMonths = async (): Promise<PatchTuesdayMonth[]> => {
-    const res = await fetch('/api/patch-tuesday/months');
-    return handle<PatchTuesdayMonth[]>(res);
-};
+    return new Promise<T>((resolve, reject) => {
+        const failed = () => {
+            fallbackFailed = true;
+            if (primaryFailed) reject(new Error('MSRC unavailable'));
+        };
+        const fallback = () => {
+            if (fallbackStarted || controller.signal.aborted) return;
+            fallbackStarted = true;
+            try {
+                worker = new Worker(new URL('../workers/patchTuesday.worker.ts', import.meta.url), { type: 'module' });
+                worker.onmessage = ({ data }) => data?.data ? resolve(data.data) : failed();
+                worker.onerror = failed;
+                worker.postMessage(key);
+            } catch {
+                failed();
+            }
+        };
+        slow = setTimeout(fallback, 4000);
+        deadline = setTimeout(() => reject(new Error('MSRC timeout')), 45000);
+        fetch('/api/patch-tuesday/' + encodeURIComponent(key), { signal: controller.signal })
+            .then(async res => {
+                if (res.status >= 400 && res.status < 500) {
+                    reject(new Error(`Request failed (${res.status})`));
+                    return;
+                }
+                if (!res.ok) throw new Error('API unavailable');
+                resolve(await res.json());
+            })
+            .catch(error => {
+                primaryFailed = true;
+                if (fallbackFailed) reject(error);
+                else fallback();
+            });
+    }).finally(() => {
+        clearTimeout(slow);
+        clearTimeout(deadline);
+        controller.abort();
+        worker?.terminate();
+    });
+}
 
-export const fetchPatchTuesdaySummary = async (id: string): Promise<PatchTuesdaySummary> => {
-    const res = await fetch(`/api/patch-tuesday/${encodeURIComponent(id)}`);
-    return handle<PatchTuesdaySummary>(res);
-};
+export const fetchPatchTuesdayMonths = () => load<PatchTuesdayMonth[]>('months');
+
+export const fetchPatchTuesdaySummary = (id: string) => load<PatchTuesdaySummary>(id);
