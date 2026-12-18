@@ -60,26 +60,48 @@ if(process.argv[4]==='ui'){
   const signature=crypto.createHmac('sha256',env.SESSION_SECRET).update(body).digest('base64url');
   const headers={Cookie:`ts_session=${body}.${signature}`};
   const http=[];
-  async function probe(endpoint,extra={}){
+  async function probe(endpoint,timeout,extra={}){
     const start=performance.now();
+    const elapsed=()=>Math.round(performance.now()-start);
+    const metric={endpoint,conditional:Boolean(extra['If-None-Match'])};
+    http.push(metric);
     try{
-      const response=await fetch(`http://127.0.0.1:3001${endpoint}`,{headers:{...headers,...extra},signal:AbortSignal.timeout(20000)});
-      const payload=await response.arrayBuffer();
-      http.push({endpoint,conditional:Boolean(extra['If-None-Match']),status:response.status,ms:Math.round(performance.now()-start),bytes:payload.byteLength});
+      const response=await fetch('http://127.0.0.1:3001'+endpoint,{headers:{...headers,...extra},signal:AbortSignal.timeout(timeout)});
+      metric.status=response.status;
+      metric.headersMs=elapsed();
+      if(response.ok && response.headers.get('content-type')?.includes('ndjson')){
+        let pending='',count=0;
+        const decoder=new TextDecoder();
+        for await(const buffer of response.body){
+          pending+=decoder.decode(buffer,{stream:true});
+          const lines=pending.split('\n');
+          pending=lines.pop();
+          for(const line of lines){
+            const batch=JSON.parse(line);
+            if(metric.total===undefined){
+              metric.previewMs=elapsed();
+              metric.preview=batch.preview.length;
+              metric.total=batch.total;
+            }else count+=batch.length;
+          }
+        }
+        metric.received=count;
+        metric.complete=count===metric.total && pending==='';
+      }else if(response.ok){
+        const result=await response.json();
+        if(Array.isArray(result.items))metric.items=result.items.length;
+      }
       return response.headers.get('etag');
-    }catch{http.push({endpoint,status:'timeout-or-unavailable',ms:Math.round(performance.now()-start)});}
+    }catch{metric.failed=true;}finally{metric.ms=elapsed();}
   }
-  await probe('/api/actors?catalogOnly=1');
-  await probe('/api/actors');
-  await probe('/api/actors');
-  await probe('/api/actors/G1024');
-  const etag=await probe('/api/newsletter');
-  if(etag)await probe('/api/newsletter',{'If-None-Match':etag});
-  // The health probe should remain responsive while a heavier aggregation runs.
-  await Promise.all([probe('/api/actors/activity'),probe('/api/auth/me')]);
-  await probe('/api/intelligence/iocs?size=20');
-  await probe('/api/intelligence/iocs?size=20');
-  console.log(JSON.stringify({at:new Date().toISOString(),readOnly:true,indexReady,host:{cpus:os.cpus().length,loadAverage:os.loadavg(),memoryBytes:os.totalmem(),freeMemoryBytes:os.freemem()},axur:checkpoint,http},null,2));
+  await probe('/api/news/monitoring',10000);
+  const pathNews='/api/newsletter?stream=1';
+  const etag=await probe(pathNews,60000);
+  if(etag) await probe(pathNews,10000,{'If-None-Match':etag});
+  const list='/api/intelligence/iocs?query=&type=&page=1&size=50';
+  await Promise.all([probe('/api/intelligence/status?collectorsOnly=1',30000),probe(list,30000)]);
+  await probe(list,30000);
+  console.log(JSON.stringify({at:new Date().toISOString(),readOnly:true,indexReady,load:os.loadavg(),http},null,2));
   process.exit(0);
 }
 const providers=measure('provider-counts',()=>db.prepare('SELECT provider,COUNT(*) observations FROM observations WHERE scope IN (?,?) GROUP BY provider').all('global',owner));
