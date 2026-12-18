@@ -160,3 +160,16 @@ test('function/announces do not match UNC and vendor/region alone cannot excuse 
     assert.ok(scoreArticle('UNC3886 compromises a gateway').categories.includes('Threat Group'));
     assert.ok(scoreArticle('Storm-0558 phishing campaign').categories.includes('Threat Group'));
 });
+
+test('cached article scans yield to HTTP before reaching the end of a large batch', async () => {
+    const items = Array.from({ length: 120 }, (_, i) => item({ link: 'https://lab.example/' + i }));
+    let reads = 0, atYield = null;
+    const storage = { get() {
+        if (++reads === 1) setImmediate(() => { atYield = reads; });
+        return null;
+    } };
+    const result = await collectArticleTexts(items, { cache: storage, now: NOW, maxFetches: 0 });
+    assert.ok(atYield > 0 && atYield <= 32);
+    assert.equal(reads, items.length);
+    assert.equal(result.stats.deferred, items.length);
+});

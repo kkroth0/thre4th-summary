@@ -1310,6 +1310,11 @@ const refreshNewsletterFeed = singleFlightRefresh(async () => {
         // Do not collapse publications by vendor/date before correlation: every
         // advisory and its own CVEs/evidence must survive into the event store.
         const rawItems = [...byUrl.values()];
+        // Keep the deduplicated input only. The health summary is still used
+        // at the end of the cycle, long after the raw publications are needed.
+        byUrl.clear();
+        collected.items.length = 0;
+        scraped.length = 0;
         stage('bodies');
         const bodies = await collectArticleTexts(rawItems, {
             cache: articleCollectionCache,
@@ -1327,6 +1332,10 @@ const refreshNewsletterFeed = singleFlightRefresh(async () => {
             malware: (text) => matchMalware(text, malwareIndex, {news:true}), campaigns: (text) => matchCampaigns(text, campaignIndex),
             seller: extractSellerHandle, categorize, extractionCache: feedExtractionCache, catalogRevision: extractionCatalogRevision(extractionActors, malwareIndex, campaignIndex),
         });
+        // Release article bodies before the memory-intensive publication step.
+        bodies.texts.clear();
+        bodies.supplementalIocs.clear();
+        rawItems.length = 0;
         const extractionAfter = feedExtractionCache.stats();
         const extraction = { reused: extractionAfter.hits - extractionBefore.hits, recomputed: extractionAfter.misses - extractionBefore.misses,
             evictions: extractionAfter.evictions - extractionBefore.evictions, entries: extractionAfter.entries, bytes: extractionAfter.bytes, restored: extractionAfter.restored };
@@ -1349,6 +1358,9 @@ const refreshNewsletterFeed = singleFlightRefresh(async () => {
         for (const item of unifiedFeed) delete item.text;
         rssCollectionCache.set('newsletter:snapshot', { extractionVersion: EXTRACTION_VERSION, at: new Date().toISOString(), items: unifiedFeed });
         memoryCache.newsletter.data = unifiedFeed;
+        // Drop references to the previous archive, stories and serialized
+        // responses immediately, even if nobody opens the feed this cycle.
+        newsFeedResponse = createNewsFeedResponse();
         memoryCache.newsletter.expiresAt = Date.now() + memoryCache.newsletter.ttl;
         try { rssCollectionCache.prune({ maxEntries: Math.max(600, effectiveFeeds().length * 3 + 50) }); articleCollectionCache.prune({ maxEntries: 1500 }); } catch (error) { console.warn('feed cache pruning failed:', error.message); }
         stage('done');
@@ -1378,7 +1390,7 @@ app.put('/api/news/monitoring', requireAuth, (req, res) => {
 
 // Optional query params: minScore (0-100), severity (Critical|High|Medium|Low),
 // category (substring of a category label), layer (1-4), sort (relevance|date).
-const newsFeedResponse = createNewsFeedResponse();
+let newsFeedResponse = createNewsFeedResponse();
 const emptyNewsFeed = [];
 app.get('/api/newsletter', requirePremium, async (req, res) => {
     try {

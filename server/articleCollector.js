@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { setImmediate as yieldLoop } from 'node:timers/promises';
 import { mapConcurrent } from './feedCollector.js';
 
 export const contentHash = (text) => crypto.createHash('sha256').update(String(text || '')).digest('hex');
@@ -13,12 +14,21 @@ export async function collectArticleTexts(items, { fetchText, cache, now = new D
     const stats = { fetched: 0, cached: 0, failed: 0, deferred: 0 };
     const budget = Number.isFinite(Number(maxFetches)) ? Math.max(0, Math.min(200, Math.floor(Number(maxFetches)))) : 40;
     const seen = new Set();
+    let lastYield = performance.now(), reads = 0;
     for (const item of [...items].sort((a, b) => String(b.pubDate).localeCompare(String(a.pubDate)) || a.link.localeCompare(b.link))) {
         if (![2, 3].includes(Number(item.layer)) || !item.link || seen.has(item.link)) continue;
         seen.add(item.link);
         if (item.repositoryReport) { item.articleCollectionStatus = 'repository-body'; continue; }
         const fingerprint = contentHash(item.title + '\n' + (item.text || item.description || ''));
+        // Disk and SQLite cache hits are synchronous. Let HTTP requests run
+        // between short batches, even when no article needs a network fetch.
+        if (reads >= 32 || performance.now() - lastYield >= 8) {
+            await yieldLoop();
+            lastYield = performance.now();
+            reads = 0;
+        }
         const previous = cache.get(item.link);
+        reads++;
         const reusable = previous?.version === ARTICLE_TEXT_VERSION && previous?.fingerprint === fingerprint;
         if (reusable && previous.supplementalIocs) supplementalIocs.set(item.link, previous.supplementalIocs);
         if ((item.text || '').length >= 1500) {
