@@ -42,7 +42,7 @@ import { createCtiFyi, mergeCtiActors, ctiPublications, mergeRansomwareVictims, 
 import { createVulnerabilityCatalog } from './vulnerabilityCatalog.js';
 import { createVulnerabilityQueries, optimizeVulnerabilityCatalog, startAiPatchIndex } from './vulnerabilityQueries.js';
 import { createNewsEpssLookup } from './newsEpss.js';
-import { createNewsFeedResponse } from './newsFeedResponse.js';
+import { createNewsFeedResponse, streamNews } from './newsFeedResponse.js';
 import { createIntelligenceReads, optimizeIntelligenceReads } from './intelligenceReads.js';
 import { createLookupCache,canonicalLookupQuery } from './lookupCache.js';
 import { PUBLICATION_SOURCES, OT_PUBLICATION_SOURCES, createPublicationResolver } from './publicationSources.js';
@@ -155,7 +155,9 @@ const app = express();
 // off the real client IP. Use 1 (a known hop), NOT true (which would trust
 // client-supplied X-Forwarded-For and make the per-IP limit spoofable).
 app.set('trust proxy', 1);
-app.use(compression());
+app.use(compression({
+    filter: (req, res) => res.getHeader('Content-Type') === 'application/x-ndjson; charset=utf-8' || compression.filter(req, res),
+}));
 const PORT = process.env.PORT || 3001;
 
 // Security headers
@@ -1387,8 +1389,11 @@ app.get('/api/newsletter', requirePremium, async (req, res) => {
         if (!memoryCache.newsletter.data && !newsArchiveStore.size()) return res.status(503).set('Retry-After', '60').json({ error: 'News feed is not available yet' });
         const response = newsFeedResponse({ current: memoryCache.newsletter.data || emptyNewsFeed, archive: newsArchiveStore.all(), stories: newsStoryStore.all(), owner: req.user.sub, preferences: newsMonitoringStore.get(req.user.sub), query: req.query });
         if (req.headers['if-none-match'] === response.etag) return res.status(304).set('Cache-Control', 'private, no-store').set('ETag', response.etag).end();
-        res.set('Cache-Control', 'private, no-store').set('ETag', response.etag).type('json').send(response.body);
+        res.set('Cache-Control', 'private, no-store').set('ETag', response.etag);
+        if (response.data) return await streamNews(res, response.data);
+        res.type('json').send(response.body);
     } catch (error) {
+        if (res.destroyed || res.headersSent) return;
         const { status, message } = sanitizeError(error);
         res.status(status).json({ error: message });
     }
@@ -3459,7 +3464,8 @@ app.get('/api/actors/software-index', (req, res) => {
 app.get('/api/intelligence/status', requirePremium, async (req,res) => {
     const own=accountIntelligenceCollector(req.user.sub);
     const statuses=own?.status()||[];
-    res.set('Cache-Control','private, no-store').json({ ...await queryIntelligence('status', { owner: req.user.sub }), collectors:[...intelligenceCollector.status().map(source=>statuses.find(row=>row.id===source.id&&row.configured)||source), ctiFyi.status()] });
+    const counts = req.query.collectorsOnly === '1' ? {} : await queryIntelligence('status', { owner: req.user.sub });
+    res.set('Cache-Control','private, no-store').json({ ...counts, collectors:[...intelligenceCollector.status().map(source=>statuses.find(row=>row.id===source.id&&row.configured)||source), ctiFyi.status()] });
 });
 app.get('/api/intelligence/axur/status', requirePremium, (req,res) => {
     res.set('Cache-Control', 'private, no-store').json(accountAxurImport(req.user.sub).status());

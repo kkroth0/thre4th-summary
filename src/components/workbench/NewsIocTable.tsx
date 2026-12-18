@@ -12,8 +12,8 @@ import type { StoryCard, StorySource } from '@/pages/newsletterView';
 export function NewsIocTable<T extends StorySource>({ stories, kind, pt, storyId, onPublication }: { stories: StoryCard<T>[]; kind: 'ip' | 'domain'; pt: boolean; storyId?: string | null; onPublication: (id: string) => void }) {
   const l = (a: string, b: string) => pt ? a : b;
   const [query, setQuery] = useState(''); const [page, setPage] = useState(1); const [size, setSize] = useState(25); const [selected, setSelected] = useState<NewsIndicator | null>(null);
-  const all = useMemo(() => collectNewsIndicators(storyId ? stories.filter(row => row.storyId === storyId) : stories).filter(row => row.kind === kind), [stories, storyId, kind]);
-  const rows = useMemo(() => all.filter(row => [row.value, ...row.evidence.flatMap(item => [item.source.title, item.source.source, ...item.actors.map(actor => actor.name), ...item.malware.map(malware => malware.name)])].join(' ').toLowerCase().includes(query.toLowerCase())), [all, query]);
+  const all = useMemo(() => collectNewsIndicators(storyId ? stories.filter(row => row.storyId === storyId) : stories, kind), [stories, storyId, kind]);
+  const rows = useMemo(() => !query ? all : all.filter(row => [row.value, ...row.evidence.flatMap(item => [item.source.title, item.source.source, ...item.actors.map(actor => actor.name), ...item.malware.map(malware => malware.name)])].join(' ').toLowerCase().includes(query.toLowerCase())), [all, query]);
   const current = Math.min(page, Math.max(1, Math.ceil(rows.length / size)));
   const pager = <DataPager pt={pt} total={rows.length} page={current} pageSize={size} pageSizes={[25, 50, 100]} onPage={setPage} onPageSize={value => { setSize(value); setPage(1); }} />;
   return <section className="actor-surface overflow-hidden">

@@ -27,7 +27,15 @@ export function useNewsProjection<T extends ProjectionItem>(items: T[], options:
       if (data.error) { fallback(); return; }
       setResult({ ...data.data, scope, id }); setPending(false);
     };
-    current.onerror = fallback;
+    // A worker whose module failed to load can silently discard later messages.
+    // Retire it so subsequent snapshots and filters use the synchronous path.
+    current.onerror = current.onmessageerror = () => {
+      if (worker.current !== current) return;
+      current.terminate();
+      worker.current = null;
+      previous.current = null;
+      fallback();
+    };
     try {
       if (previous.current !== items) { current.postMessage({ type: 'snapshot', items }); previous.current = items; }
       current.postMessage({ type: 'project', id, options });

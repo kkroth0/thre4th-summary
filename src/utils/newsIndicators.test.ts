@@ -10,6 +10,9 @@ test('news IOC evidence stays with its own publication instead of inheriting sto
   ];
   const story = { storyId: 'event', actors: [{ id: 'G1', name: 'Actor' }], sources } as StoryCard;
   const rows = collectNewsIndicators([story]); assert.equal(rows.length, 2);
+  for (const kind of ['ip', 'domain'] as const) {
+    assert.deepEqual(collectNewsIndicators([story], kind), rows.filter(row => row.kind === kind));
+  }
   const ip = rows.find(row => row.kind === 'ip')!; assert.equal(ip.evidence.length, 2); assert.equal(ip.lastSeen, '2026-10-02');
   assert.equal(ip.evidence[0].actors.length, 1); assert.equal(ip.evidence[1].actors.length, 0); assert.equal(ip.evidence[1].malware.length, 0);
   assert.equal(rows.find(row => row.kind === 'domain')?.value, 'example.net');

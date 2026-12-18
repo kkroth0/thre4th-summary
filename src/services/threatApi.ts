@@ -1410,7 +1410,8 @@ export interface NewsMonitoring {
     preferences: NewsMonitoringPreferences;
 }
 
-export const fetchNewsMonitoring = (): Promise<NewsMonitoring> => orgJson('/api/news/monitoring');
+export const fetchNewsMonitoring = (signal: AbortSignal): Promise<NewsMonitoring> =>
+    orgJson('/api/news/monitoring', { signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]) });
 export const saveNewsMonitoring = (preferences: Pick<NewsMonitoringPreferences, 'mode' | 'vendorIds'>): Promise<{ preferences: NewsMonitoringPreferences }> =>
     orgJson('/api/news/monitoring', {
         method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(preferences),

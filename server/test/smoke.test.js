@@ -189,6 +189,11 @@ test('review versions are owner-isolated and render saved analysis without expos
 
 test('unified IOC inventory and export require premium and validate dates',async()=>{
     for(const route of ['/api/intelligence/status','/api/intelligence/iocs','/api/intelligence/ioc?value=46.101.130.1','/api/intelligence/export?from=2026-10-01&to=2026-10-13'])assert.equal((await fetch(BASE+route)).status,401);
+    const quick=await fetch(BASE+'/api/intelligence/status?collectorsOnly=1',{headers:AUTH_HEADERS});
+    assert.equal(quick.status,200);
+    const result=await quick.json();
+    assert.deepEqual(Object.keys(result),['collectors']);
+    assert.ok(Array.isArray(result.collectors));
     const response=await fetch(BASE+'/api/intelligence/iocs',{headers:AUTH_HEADERS});
     assert.equal(response.status,200);assert.equal((await response.json()).total,0);
     assert.equal((await fetch(BASE+'/api/intelligence/export?from=bad&to=2026-10-13',{headers:AUTH_HEADERS})).status,400);
@@ -205,6 +210,16 @@ test('navigation catalog is independently available and unchanged news uses scop
     assert.ok(etag);
     const snapshot = await news.json();
     assert.ok(Array.isArray(snapshot));
+    const streamUrl = BASE + '/api/newsletter?stream=1';
+    const stream = await fetch(streamUrl, { headers: AUTH_HEADERS });
+    assert.equal(stream.status, 200);
+    assert.match(stream.headers.get('content-type'), /^application\/x-ndjson/);
+    const [header, ...batches] = (await stream.text()).trim().split('\n').map(line => JSON.parse(line));
+    assert.equal(header.total, snapshot.length);
+    assert.deepEqual(batches.flat(), snapshot);
+    const conditional = { ...AUTH_HEADERS, 'If-None-Match': stream.headers.get('etag') };
+    assert.equal((await fetch(streamUrl, { headers: conditional })).status, 304);
+    assert.equal((await fetch(streamUrl)).status, 401);
     const unchanged = await fetch(BASE + '/api/newsletter', { headers: { ...AUTH_HEADERS, 'If-None-Match': etag } });
     assert.equal(unchanged.status, 304);
     assert.equal((await unchanged.text()).length, 0);

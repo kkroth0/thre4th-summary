@@ -1,3 +1,4 @@
+import { readNewsSnapshot } from '@/services/newsSnapshot';
 import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { useQueryClient } from '@tanstack/react-query';
 import { useNewsProjection } from '@/hooks/useNewsProjection';
@@ -195,15 +196,16 @@ const Newsletter = () => {
   const { auth } = useAuth();
   const queryClient = useQueryClient();
   const hasNewsSnapshot = useRef(false);
-  const monitoring = useNewsMonitoring();
-  const newsCacheKey = monitoring.data ? newsMonitoringCacheKey(auth.login ?? "", monitoring.data.preferences) : null;
+  const [searchParams, setSearchParams] = useSearchParams();
+  const newsView = searchParams.get('view') === 'iocs' ? 'iocs' : searchParams.get('view') === 'ips' ? 'ips' : searchParams.get('view') === 'domains' ? 'domains' : 'posts';
+  const showFeed = newsView !== 'iocs';
+  const monitoring = useNewsMonitoring(showFeed);
+  const newsCacheKey = showFeed && monitoring.data ? newsMonitoringCacheKey(auth.login ?? "", monitoring.data.preferences) : null;
   const newsRequest = useRef<AbortController | null>(null);
   
   // Newsletter States
   const [advisories, setAdvisories] = useState<Advisory[]>([]);
   const [feedView, setFeedView] = useState<'table' | 'cards'>('table');
-  const [searchParams, setSearchParams] = useSearchParams();
-  const newsView = searchParams.get('view') === 'iocs' ? 'iocs' : searchParams.get('view') === 'ips' ? 'ips' : searchParams.get('view') === 'domains' ? 'domains' : 'posts';
   const iocStoryId = searchParams.get('iocStory');
   const setNewsSection = (value: string, storyId?: string) => {
     const next = new URLSearchParams(searchParams); next.set('view', value); next.delete('story');
@@ -212,6 +214,7 @@ const Newsletter = () => {
   };
   const [searchNews, setSearchNews] = useState("");
   const [loadingNews, setLoadingNews] = useState(true);
+  const [partial, setPartial] = useState(false);
   const [newsError, setNewsError] = useState<string | null>(null);
   const [selectedSeverity, setSelectedSeverity] = useState<string>("all");
   const [selectedSource, setSelectedSource] = useState<string>("all");
@@ -233,6 +236,11 @@ const Newsletter = () => {
   // view before loading another snapshot, including an offline visit.
   useEffect(() => {
     setAdvisories([]);
+    setPartial(false);
+    setNewsError(null);
+    setLastUpdatedNews(null);
+    setLoadingNews(Boolean(newsCacheKey));
+    setIsRefreshingNews(false);
     hasNewsSnapshot.current = false;
     if (!newsCacheKey) return;
     const memory = queryClient.getQueryData<{ snapshot: Advisory[]; etag: string | null }>(['news-snapshot', newsCacheKey]);
@@ -287,6 +295,8 @@ const Newsletter = () => {
             vendors: Array.isArray(item.vendors) ? (item.vendors as Advisory["vendors"]) : undefined,
             primaryCategory: typeof item.primaryCategory === "string" || item.primaryCategory === null ? (item.primaryCategory as string | null) : undefined,
           }));
+          if (!validated.length) return;
+          setPartial(true);
           setAdvisories(validated.map(normalizeStoryEntities));
           hasNewsSnapshot.current = true; setLoadingNews(false);
         }
@@ -297,12 +307,12 @@ const Newsletter = () => {
   }, [newsCacheKey, queryClient]);
 
   // Fetch CTI News / Advisories
-  const loadNews = useCallback(async (isBackground = false) => {
+  const loadNews = useCallback(async () => {
     if (!newsCacheKey) return;
     newsRequest.current?.abort();
     const controller = new AbortController();
     newsRequest.current = controller;
-    if (!isBackground && !hasNewsSnapshot.current) {
+    if (!hasNewsSnapshot.current) {
       setLoadingNews(true);
     } else {
       setIsRefreshingNews(true);
@@ -311,16 +321,22 @@ const Newsletter = () => {
     try {
       const queryKey = ['news-snapshot', newsCacheKey];
       const previous = queryClient.getQueryData<{ snapshot: Advisory[]; etag: string | null }>(queryKey);
-      const res = await fetch("/api/newsletter", { signal: controller.signal, cache: "no-store", headers: previous?.etag ? { 'If-None-Match': previous.etag } : {} });
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(60000)]);
+      const res = await fetch("/api/newsletter?stream=1", { signal, cache: "no-store", headers: previous?.etag ? { 'If-None-Match': previous.etag } : {} });
+      if (controller.signal.aborted) return;
       if (res.status === 304 && previous) { setAdvisories(previous.snapshot); setLastUpdatedNews(new Date()); return; }
       if (!res.ok) throw new Error(`Failed to load threat advisories (HTTP ${res.status})`);
-      const data = await res.json();
+      const snapshot = await readNewsSnapshot<Advisory>(res, preview => {
+        if (signal.aborted || hasNewsSnapshot.current) return;
+        setAdvisories(preview);
+        setPartial(true);
+        hasNewsSnapshot.current = true;
+        setLoadingNews(false);
+        setIsRefreshingNews(true);
+      });
       if (controller.signal.aborted) return;
-      
-      if (!Array.isArray(data)) throw new Error("Invalid feed response");
-      // The backend snapshot owns story identity. Combining it with older
-      // snapshots resurrects retired IDs after an event merge.
-      const snapshot = data as Advisory[];
+      // Replace the preview atomically. Older story IDs may have been merged.
+      setPartial(false);
       setAdvisories(snapshot);
       hasNewsSnapshot.current = true;
       queryClient.setQueryData(queryKey, { snapshot, etag: res.headers.get('ETag') });
@@ -333,8 +349,9 @@ const Newsletter = () => {
     } catch (err) {
       if (controller.signal.aborted) return;
       console.error(err);
-      if (!isBackground && !hasNewsSnapshot.current) {
-        setNewsError(err instanceof Error ? err.message : "Failed to load threat advisories");
+      if (!hasNewsSnapshot.current) {
+        const status = err instanceof Error ? err.message.match(/HTTP \d{3}/)?.[0] : null;
+        setNewsError((language === "pt" ? "Não foi possível carregar as notícias." : "Could not load the news.") + (status ? ' (' + status + ')' : ''));
       } else {
         toast.error(language === "pt" ? "Erro ao atualizar notícias em segundo plano" : "Failed to background refresh news");
       }
@@ -347,20 +364,20 @@ const Newsletter = () => {
   }, [newsCacheKey, language, queryClient]);
 
   useEffect(() => {
-    if (!newsCacheKey || newsView === 'iocs') return;
+    if (!newsCacheKey) return;
     loadNews();
 
     // Updating a tooltip countdown used to rerender the entire feed every
     // second. Refresh the snapshot only when needed and while it is visible.
     const countdownInterval = setInterval(() => {
-      if (document.visibilityState === 'visible') void loadNews(true);
+      if (document.visibilityState === 'visible') void loadNews();
     }, 300000);
 
     return () => {
       clearInterval(countdownInterval);
       newsRequest.current?.abort();
     };
-  }, [loadNews, newsCacheKey, newsView]);
+  }, [loadNews, newsCacheKey]);
 
   // Atalho "/" foca a busca — só quando o foco não está já num campo de
   // digitação, senão "/" vira caractere normal em vez de atalho.
@@ -710,7 +727,7 @@ const Newsletter = () => {
                 />
                 <NewsExportDialog pt={language === 'pt'} view={newsView} />
                 <Button
-                  disabled={loadingNews || isRefreshingNews}
+                  disabled={!showFeed || !newsCacheKey || loadingNews || isRefreshingNews}
                   onClick={() => loadNews()}
                   variant="outline"
                   size="icon"
@@ -803,12 +820,19 @@ const Newsletter = () => {
                 </div>
               )}
 
-              {newsView === 'iocs' ? <IocInventory pt={language === 'pt'} /> : monitoring.error ? (
+              {showFeed && partial && (
+                <p role="status" className="text-sm text-muted-foreground">
+                  {isRefreshingNews
+                    ? (language === "pt" ? "Exibindo uma prévia enquanto o histórico completo carrega…" : "Showing a preview while the full history loads…")
+                    : (language === "pt" ? "Histórico incompleto. Atualize para tentar novamente." : "History incomplete. Refresh to retry.")}
+                </p>
+              )}
+              {newsView === 'iocs' ? <IocInventory pt={language === 'pt'} /> : monitoring.error && !monitoring.data ? (
                 <div role="alert" className="rounded-lg border border-destructive/20 bg-destructive/5 p-6 text-center">
                   <p>{language === "pt" ? "Não foi possível carregar seu monitoramento de notícias." : "Unable to load your news monitoring."}</p>
                   <Button size="sm" variant="outline" className="mt-3" onClick={() => monitoring.refetch()}>{language === "pt" ? "Tentar novamente" : "Retry"}</Button>
                 </div>
-              ) : loadingNews || (projection.pending && !storyCards.length) ? (
+              ) : !newsCacheKey || loadingNews || (projection.pending && !storyCards.length) ? (
                 <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
                   {[1, 2, 3].map((n) => (
                     <div key={n} className="p-4 rounded-lg border bg-card animate-pulse space-y-3">
@@ -822,7 +846,7 @@ const Newsletter = () => {
                 <div className="p-8 border border-destructive/20 rounded-lg bg-destructive/5 text-center">
                   <AlertTriangle className="h-10 w-10 text-destructive mx-auto mb-3" />
                   <p className="text-destructive font-medium">{newsError}</p>
-                  <p className="text-sm text-muted-foreground mt-1">Please try again later.</p>
+                  <Button size="sm" variant="outline" className="mt-3" onClick={() => void loadNews()}>{language === "pt" ? "Tentar novamente" : "Retry"}</Button>
                 </div>
               ) : storyCards.length === 0 ? (
                 <EmptyState
