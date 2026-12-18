@@ -14,68 +14,96 @@ const owner=Object.keys(users).find(id=>users[id].login?.toLowerCase()===login);
 const {default:Database}=await import(pathToFileURL(path.join(root,'server/node_modules/better-sqlite3/lib/index.js')));
 const file=path.join(root,'server/.ioc-intelligence.sqlite'),db=new Database(file,{readonly:true,fileMustExist:true});
 db.pragma('query_only = ON');db.pragma('busy_timeout = 1000');
-
-if(process.argv[4]!=='ui'||login!=='kkroth0')throw Error('Unexpected account');
-const mod=file=>import(pathToFileURL(path.join(root,'server',file)));
-const read=(file,fallback)=>{try{return JSON.parse(fs.readFileSync(path.join(root,'server',file),'utf8'))}catch(e){if(e.code==='ENOENT')return fallback; throw e}};
-const start=Date.now();
-try{
-    const range={from:'2026-12-11T03:00:00.000Z',to:'2026-12-19T02:59:59.999Z'};
-    const inRange=row=>{const time=[row.pubDate,row.firstCollectedAt,row.archivedAt].map(v=>Date.parse(v)).find(Number.isFinite);return time>=Date.parse(range.from)&&time<=Date.parse(range.to)};
-    const {createNewsMonitoringStore,createMonitoredVendorMatcher}=await mod('newsMonitoring.js');
-    const {parse}=await import(pathToFileURL(path.join(root,'server/node_modules/dotenv/lib/main.js')));
-    const settings=parse(fs.readFileSync(path.join(root,'.env')));
-    const monitoring=settings.NEWS_MONITORING_PATH||path.join(root,'server','.news-monitoring.json');
-    const pref=createNewsMonitoringStore({filePath:monitoring,readFileSync:fs.readFileSync}).get(owner);
-    const matches=createMonitoredVendorMatcher(pref);
-    const {CTI_FEEDS}=await mod('ctiIntel.js');
-    const {SCRAPE_SOURCES}=await mod('scrapeFeeds.js');
-    const {PUBLICATION_SOURCES,OT_PUBLICATION_SOURCES}=await mod('publicationSources.js');
-    const {REPOSITORY_SOURCES}=await mod('repositorySources.js');
-    const {createFeedCache}=await mod('feedCollector.js');
-    const {createNewsExportSourceCache}=await mod('newsExportSourceCache.js');
-    const {selectNewsExportPublications}=await mod('newsExportSelection.js');
-    const {newsExportRows}=await mod('newsExport.js');
-    const overrides=read('.feed-sources.json',{});
-    const feeds=[...CTI_FEEDS,...PUBLICATION_SOURCES,...OT_PUBLICATION_SOURCES,...REPOSITORY_SOURCES,...SCRAPE_SOURCES,...(overrides.custom||[])].filter(f=>!(overrides.disabled||[]).includes(f.url));
-    const enabled=new Set(feeds.map(f=>f.url));
-    const cache=createFeedCache({directory:path.join(root,'server/.feed-cache/rss'),fs});
-    const archive=[],stories=[],known=new Set(),otherDates=new Set();
-    db.exec('BEGIN');
-    for(const entry of db.prepare("SELECT payload FROM news_documents WHERE kind='archive'").iterate()){
-      const row=JSON.parse(entry.payload);
-      known.add(row.link);if(inRange(row))archive.push(row);else otherDates.add(row.link);
-    }
-    if(!known.size)throw Error('Missing archive');
-    for(const entry of db.prepare("SELECT payload FROM news_documents WHERE kind='stories'").iterate()){
-      const story=JSON.parse(entry.payload);
-      const sources=story.sources.filter(r=>!otherDates.has(r.link)&&(inRange(r)||known.has(r.link)));
-      for(const r of story.sources)known.add(r.link);
-      if(!sources.length)continue;
-      if(pref.mode==='selected'&&!sources.some(matches)){
-        const match=story.sources.find(matches);
-        if(match)sources.push({vendors:match.vendors,title:match.title,text:match.text,description:match.description,assets:match.assets});
+const measurements=[];
+const measure=(name,fn)=>{const start=performance.now();const value=fn();measurements.push({name,ms:Math.round((performance.now()-start)*100)/100});return value;};
+const state=key=>{const row=db.prepare('SELECT value FROM intelligence_state WHERE id=?').get(key);return row?JSON.parse(row.value):null;};
+// Frequent import checks must not scan hundreds of thousands of observations.
+if(process.argv[4]==='checkpoint'){
+  let serviceEvents=[];
+  try { serviceEvents=execFileSync('journalctl',['-u','bdppt-site','--since','-15 min','-n','300','--no-pager','-o','short-iso'],{encoding:'utf8',timeout:5000}).split('\n').filter(line=>/Server running|Inventory read index|Stopped |Started |Main process exited|Failed with result|Out of memory|heap out of memory/.test(line)).slice(-20); } catch {/* optional service journal */}
+  const processes=[];
+  if(process.platform==='linux')for(const pid of fs.readdirSync('/proc').filter(name=>/^\d+$/.test(name))){
+    try{
+      if(!fs.readFileSync(`/proc/${pid}/cmdline`,'utf8').includes('index.js')||fs.realpathSync(`/proc/${pid}/cwd`)!==path.join(root,'server'))continue;
+      const threads=fs.readdirSync(`/proc/${pid}/task`).map(tid=>{
+        try{const raw=fs.readFileSync(`/proc/${pid}/task/${tid}/stat`,'utf8'),fields=raw.slice(raw.lastIndexOf(')')+2).split(' ');
+          return {tid:Number(tid),name:fs.readFileSync(`/proc/${pid}/task/${tid}/comm`,'utf8').trim(),state:fields[0],cpuTicks:Number(fields[11])+Number(fields[12]),majorFaults:Number(fields[9]),wait:fs.readFileSync(`/proc/${pid}/task/${tid}/wchan`,'utf8').trim()};}catch{return null;}
+      }).filter(Boolean);
+      const status=fs.readFileSync(`/proc/${pid}/status`,'utf8');
+      const memory=Object.fromEntries(status.split('\n').filter(line=>/^(VmRSS|VmSwap|VmSize):/.test(line)).map(line=>line.split(/:\s*/)));
+      const group=fs.readFileSync(`/proc/${pid}/cgroup`,'utf8').split('\n').find(line=>line.startsWith('0::'))?.slice(3);
+      const limits={};
+      if(group)for(const name of ['memory.current','memory.max','memory.high','memory.swap.current','memory.swap.max','memory.events','io.stat']){
+        try{limits[name]=fs.readFileSync(path.join('/sys/fs/cgroup',group,name),'utf8').trim();}catch{/* optional kernel controller */}
       }
-      stories.push({id:story.id,aliases:story.aliases,sources});
+      const ancestors=[];
+      if(group){let dir=path.dirname(path.join('/sys/fs/cgroup',group));while(dir.startsWith('/sys/fs/cgroup')){
+        const constraints={};for(const name of ['memory.current','memory.max','memory.high','memory.swap.current'])try{constraints[name]=fs.readFileSync(path.join(dir,name),'utf8').trim();}catch{/* optional controller */}
+        ancestors.push(constraints);if(dir==='/sys/fs/cgroup')break;dir=path.dirname(dir);
+      }}
+      processes.push({pid:Number(pid),memory,limits,ancestors,threads});
+    }catch{/* process may exit during inspection */}
+  }
+  console.log(JSON.stringify({at:new Date().toISOString(),readOnly:true,serviceEvents,indexReady:Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE name='observations_inventory'").get()),processes,replayComplete:Boolean(state('provider-matches-v12')),newsCycle:state('news-current-cycle'),newsSync:state('news-sync'),axur:state(`axur-import-v1:${owner}`)},null,2));
+  db.close();process.exit(0);
+}
+if(process.argv[4]==='ui'){
+  const indexReady=Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='observations_inventory'").get());
+  const checkpoint=state(`axur-import-v1:${owner}`);
+  db.close();
+  const {parse}=await import(pathToFileURL(path.join(root,'server/node_modules/dotenv/lib/main.js')));
+  const env=parse(fs.readFileSync(path.join(root,'.env')));
+  if(!env.SESSION_SECRET)throw Error('Session configuration unavailable');
+  // Short-lived signature for this existing account, retained only in memory.
+  // No credentials, response content or signed token are emitted by the audit.
+  const body=Buffer.from(JSON.stringify({sub:owner,login,exp:Math.floor(Date.now()/1000)+240})).toString('base64url');
+  const signature=crypto.createHmac('sha256',env.SESSION_SECRET).update(body).digest('base64url');
+  const headers={Cookie:`ts_session=${body}.${signature}`};
+  const url='http://127.0.0.1:3001/api/news/export?'+new URLSearchParams({
+    from:'2026-12-11T03:00:00.000Z',to:'2026-12-19T02:59:59.999Z',dataset:'news',format:'json',poll:'1'
+  });
+  const started=performance.now(),signal=AbortSignal.timeout(210000);
+  const elapsed=()=>Math.round(performance.now()-started);
+  try {
+    for (;;) {
+      const r=await fetch(url,{headers,signal});
+      console.log('Export status',r.status,elapsed());
+      if(r.status===202){
+        await r.body?.cancel();
+        await new Promise(resolve=>setTimeout(resolve,3000));
+        continue;
+      }
+      if(!r.ok)throw Error();
+      const data=await r.json();
+      if(data.dataset!=='news'||!data.count||data.count!==data.rows?.length||new Set(data.rows.map(row=>row.url)).size!==data.count)throw Error();
+      console.log('Validated export',data.count,elapsed());
+      break;
     }
-    db.exec('COMMIT');db.close();
-    console.error('Archive read',archive.length,Date.now()-start);
-    const current=(cache.get('newsletter:snapshot')?.items||[]).filter(row=>{if(!enabled.has(row.feedUrl))return false;known.add(row.link);return inRange(row)&&!otherDates.has(row.link)});
-    const sourceCache=(await createNewsExportSourceCache(cache)(feeds)).filter(row=>inRange(row)&&!known.has(row.link));
-    const {publications}=selectNewsExportPublications({current,archive,stories,sourceCache,preferences:pref,...range});
-    const rows=newsExportRows(publications,'news');
-    const data={range,rows,dataset:'news',count:rows.length,generatedAt:new Date().toISOString()};
-    if(!data.count)throw Error('Empty');
-    const cert=Buffer.from('LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUVLVENDQXBHZ0F3SUJBZ0lVWnF1cWpXaXN4ZWtkS0NqTEdGc3ZkTnczRUpzd0RRWUpLb1pJaHZjTkFRRUwKQlFBd0pERWlNQ0FHQTFVRUF3d1pURzlqWVd3Z1pYaHdiM0owSUhabGNtbG1hV05oZEdsdmJqQWVGdzB5TmpFeQpNVGd5TURRMU16aGFGdzB5TmpFeU1Ua3lNRFExTXpoYU1DUXhJakFnQmdOVkJBTU1HVXh2WTJGc0lHVjRjRzl5CmRDQjJaWEpwWm1sallYUnBiMjR3Z2dHaU1BMEdDU3FHU0liM0RRRUJBUVVBQTRJQmp3QXdnZ0dLQW9JQmdRREMKcVNGQnJsZjNpZXErZkk5SFA4NXd1UHZwd2Z1NFlnMkJyWU9ERm5nWE9xcDFMallHK2dCSE1OWHF3OFowN3E2bQo2VTAyRzk2UjY4Sk9XR0IzSVFEOHNnVGpNUjgwVDNtY1lNRW1BK3NjWC9Qb1F0Q3ZZSURIdk5SVG95bmk4bXBTCk5hb3ZNV2UxU1RYRWJuTXNjV2tFZ2hVTkN0bmRYMzVoem56MVpudEg0ZTl6cU9BRlZBdHlabXYzRnNGcTZCRzkKVVhzTnJGWHNMV3pkU04xSnRpMFRzRTVaMVNHMzExVThtZzZSSFB0b1l3ZjBpclE2QW1PSDVtNk5WYm1lRHNaWApvMURidmVCNHhZSW1NMzNKU1JYOGFpbzlEU2hSbytlNXVNWEdnTldnMUZzem9HMTFuYU5IR1JBajdVT1RLRngvCjh0THlVK1MrbnNIOHhvNHpuREl2YkROei9hUm1JRmV6ODJpSVZDMGRmSlJEOWRXYXF4b2hWSVdDNXpIcjhhVWIKcWxDenE1blZMK2dVaGlCK00xSzhqbGhJejc0ME16b1RPTlArRjB4cUIzUmpCMy82Y2lHWlNtbnEzM2wxbWlIbwoxYW84WHlMU3dWdzduSUlUdFh5VUhrN29RVGZQU0l3c3BVd1M3b3M5WGZTYTBQM29ScDN6UVdScWZlUjhMVWtDCkF3RUFBYU5UTUZFd0hRWURWUjBPQkJZRUZCTElIankxdHFnbG42dmd0TTlpMFRxckJHc1lNQjhHQTFVZEl3UVkKTUJhQUZCTElIankxdHFnbG42dmd0TTlpMFRxckJHc1lNQThHQTFVZEV3RUIvd1FGTUFNQkFmOHdEUVlKS29aSQpodmNOQVFFTEJRQURnZ0dCQURPLzhWYjFqS29JTk5hb2dNb3pNVVE2UXZMVjF5U3g3K0hhdHVKajNuazRjdFdWCjRCY0RLbDJka3dmdHJuaEozYVB1NGI2L0o1YkxOTStjcjdkdXBCakhtamZ0TTBaNlZMS1RXa3gyLzk3VVZJb3MKZGM0TjBaYkR6RE1sS2RmV0tFbWQ3c3pEcVBXcGJheXB0RzF5VzBWNitJNTBTaXVoTGNoSGZMd2JLVHdlMGtaawpBVFN1U2U2MXZSUVFxTWFTTURackpNR0xGOVF0eDU1K1loY1V6Zysza29ZMk5DYUxpcTBRaGtITGdzSmJjazlVCkFmNTlLSnVkd001RzJRZXkyNWRpOEFvNUxFTlVqNFNEN1V3YjhJQ0tuZ0dXa1JkRnNMQmREZ3IwMDRCYWZMRlMKTEJwWDV4UThwM2ZRZHFqUmxxeVNOQlVXT1BZbGhNcWx5R0F5ZkI5eXh5TC94NHNHclZZTnMrWGtjUkp4V1UwUAovK0V4UWZEajRDbUZmV2dIcXFGcjE0QkFNdTRTMU5MODkyOG5ndFlrQXNrRC81TlFpWU52MGZsR0x5N1RsTFQvClRpRXNMSFFJMGdnV1d4bjB2Y3pDZWlXekNJYVd6RnZjZkpjMFFDVmtJUnFjYkdmUWROcnZmTHdGaHdyc2ZvMjcKSy92T2NUK1h4RmV0U2dxc1N3PT0KLS0tLS1FTkQgQ0VSVElGSUNBVEUtLS0tLQo=','base64');
-    const {spawnSync}=await import('node:child_process');
-    const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'validate-export-'));
-    try {
-      const file=path.join(tmp,'recipient.pem');
-      fs.writeFileSync(file,cert);
-      const result=spawnSync('openssl',['cms','-encrypt','-binary','-aes-256-gcm','-outform','DER',file],{input:JSON.stringify(data),maxBuffer:32*1024*1024});
-      if(result.status!==0||!result.stdout?.length)throw Error();
-      process.stdout.write(result.stdout);
-      console.error('Verified records',data.count);
-    } finally {fs.rmSync(tmp,{recursive:true,force:true});}
-  } catch(e){console.error('Export failed',e.name,Date.now()-start);process.exitCode=1;}
+  }catch(e){console.error('Export failure',e.name,elapsed());process.exitCode=1;}
+}else {
+const providers=measure('provider-counts',()=>db.prepare('SELECT provider,COUNT(*) observations FROM observations WHERE scope IN (?,?) GROUP BY provider').all('global',owner));
+const schema=db.prepare("SELECT name,sql FROM sqlite_master WHERE type='index' AND tbl_name IN ('observations','entity_links','indicators') AND sql IS NOT NULL").all();
+const predicate="o.scope IN (?,?) AND o.provider<>'news'",args=['global',owner,'actor','G1024'];
+const oldSql=`SELECT COUNT(*) count FROM observations o WHERE ${predicate} AND EXISTS(SELECT 1 FROM entity_links e WHERE e.observation=o.id AND e.kind=? AND e.entity=?)`;
+const newSql=`SELECT COUNT(*) count FROM observations o WHERE ${predicate} AND o.id IN (SELECT observation FROM entity_links WHERE kind=? AND entity=?)`;
+const forcedSql=newSql.replace('observations o WHERE','observations o INDEXED BY sqlite_autoindex_observations_1 WHERE');
+const plans={before:db.prepare('EXPLAIN QUERY PLAN '+oldSql).all(...args).map(row=>row.detail),filtered:db.prepare('EXPLAIN QUERY PLAN '+newSql).all(...args).map(row=>row.detail),after:db.prepare('EXPLAIN QUERY PLAN '+forcedSql).all(...args).map(row=>row.detail)};
+const actorMatches=measure('primary-key-actor-observation-count',()=>db.prepare(forcedSql).get(...args).count);
+const stat=file=>{try{return fs.statSync(file).size;}catch{return 0;}};
+const disk=fs.statfsSync(path.dirname(file));
+const axur=state(`axur-import-v1:${owner}`);
+const news=state('news-current-cycle'),sync=state('news-sync');
+const aliasRevisions=measure('actor-alias-revision-count',()=>db.prepare("SELECT COUNT(*) count FROM intelligence_state WHERE id LIKE 'actor-aliases-v1:%'").get().count);
+const reportCaches=measure('axur-insight-cache-count',()=>db.prepare('SELECT COUNT(*) count FROM intelligence_state WHERE id LIKE ?').get(`axur-report-v1:${owner}:%`).count);
+db.close();
+const http=[];
+for(const endpoint of ['/api/vendors/status','/api/actors/G1024']){
+  const start=performance.now();
+  try{const response=await fetch(`http://127.0.0.1:3001${endpoint}`,{signal:AbortSignal.timeout(20000)});const body=await response.arrayBuffer();http.push({endpoint,status:response.status,ms:Math.round(performance.now()-start),bytes:body.byteLength});}
+  catch{http.push({endpoint,status:'timeout-or-unavailable',ms:Math.round(performance.now()-start)});}
+}
+console.log(JSON.stringify({at:new Date().toISOString(),readOnly:true,host:{cpus:os.cpus().length,loadAverage:os.loadavg(),memoryBytes:os.totalmem(),freeMemoryBytes:os.freemem(),freeDiskBytes:disk.bavail*disk.bsize},
+  storage:{databaseBytes:stat(file),walBytes:stat(file+'-wal'),shmBytes:stat(file+'-shm')},providers,measurements,plans,actorMatches,aliasRevisions,reportCaches,
+  axur,news:news?{phase:news.phase,startedAt:news.startedAt,updatedAt:news.updatedAt,stages:news.stages,memory:news.memory}:null,newsSync:sync,http,schema},null,2));
 
+}

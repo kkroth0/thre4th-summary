@@ -44,10 +44,4 @@ jobs:
           printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
           install -m 600 /dev/null ~/.ssh/known_hosts
           printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
-          ssh -o ConnectTimeout=15 -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" "timeout 260 node --max-old-space-size=160 --input-type=module - '$VPS_APP_DIR' '$ACCOUNT_LOGIN' '$AUDIT_MODE'" < server/etlPerformanceAudit.js > "$RUNNER_TEMP/news.cms"
-          test -s "$RUNNER_TEMP/news.cms"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: encrypted-export
-          path: ${{ runner.temp }}/news.cms
-          retention-days: 1
+          ssh -o ConnectTimeout=15 -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" "timeout 235 node --input-type=module - '$VPS_APP_DIR' '$ACCOUNT_LOGIN' '$AUDIT_MODE'" < server/etlPerformanceAudit.js
