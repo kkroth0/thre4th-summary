@@ -59,72 +59,26 @@ if(process.argv[4]==='ui'){
   const body=Buffer.from(JSON.stringify({sub:owner,login,exp:Math.floor(Date.now()/1000)+240})).toString('base64url');
   const signature=crypto.createHmac('sha256',env.SESSION_SECRET).update(body).digest('base64url');
   const headers={Cookie:`ts_session=${body}.${signature}`};
-  const http=[];
-  async function probe(endpoint,timeout,extra={}){
-    const start=performance.now();
-    const elapsed=()=>Math.round(performance.now()-start);
-    const metric={endpoint,conditional:Boolean(extra['If-None-Match'])};
-    http.push(metric);
-    try{
-      const response=await fetch('http://127.0.0.1:3001'+endpoint,{headers:{...headers,...extra},signal:AbortSignal.timeout(timeout)});
-      metric.status=response.status;
-      metric.headersMs=elapsed();
-      if(response.ok && response.headers.get('content-type')?.includes('ndjson')){
-        let pending='',count=0;
-        const decoder=new TextDecoder();
-        for await(const buffer of response.body){
-          pending+=decoder.decode(buffer,{stream:true});
-          const lines=pending.split('\n');
-          pending=lines.pop();
-          for(const line of lines){
-            const batch=JSON.parse(line);
-            if(metric.total===undefined){
-              metric.previewMs=elapsed();
-              metric.preview=batch.preview.length;
-              metric.total=batch.total;
-            }else count+=batch.length;
-          }
-        }
-        metric.received=count;
-        metric.complete=count===metric.total && pending==='';
-      }else if(response.ok){
-        const result=await response.json();
-        if(Array.isArray(result.items))metric.items=result.items.length;
-      }
-      return response.headers.get('etag');
-    }catch{metric.failed=true;}finally{metric.ms=elapsed();}
-  }
-  await probe('/api/news/monitoring',10000);
-  const pathNews='/api/newsletter?stream=1';
-  const etag=await probe(pathNews,60000);
-  if(etag) await probe(pathNews,10000,{'If-None-Match':etag});
-  const list='/api/intelligence/iocs?query=&type=&page=1&size=50';
-  await Promise.all([probe('/api/intelligence/status?collectorsOnly=1',30000),probe(list,30000)]);
-  await probe(list,30000);
-  console.log(JSON.stringify({at:new Date().toISOString(),readOnly:true,indexReady,load:os.loadavg(),http},null,2));
-  process.exit(0);
-}
-const providers=measure('provider-counts',()=>db.prepare('SELECT provider,COUNT(*) observations FROM observations WHERE scope IN (?,?) GROUP BY provider').all('global',owner));
-const schema=db.prepare("SELECT name,sql FROM sqlite_master WHERE type='index' AND tbl_name IN ('observations','entity_links','indicators') AND sql IS NOT NULL").all();
-const predicate="o.scope IN (?,?) AND o.provider<>'news'",args=['global',owner,'actor','G1024'];
-const oldSql=`SELECT COUNT(*) count FROM observations o WHERE ${predicate} AND EXISTS(SELECT 1 FROM entity_links e WHERE e.observation=o.id AND e.kind=? AND e.entity=?)`;
-const newSql=`SELECT COUNT(*) count FROM observations o WHERE ${predicate} AND o.id IN (SELECT observation FROM entity_links WHERE kind=? AND entity=?)`;
-const forcedSql=newSql.replace('observations o WHERE','observations o INDEXED BY sqlite_autoindex_observations_1 WHERE');
-const plans={before:db.prepare('EXPLAIN QUERY PLAN '+oldSql).all(...args).map(row=>row.detail),filtered:db.prepare('EXPLAIN QUERY PLAN '+newSql).all(...args).map(row=>row.detail),after:db.prepare('EXPLAIN QUERY PLAN '+forcedSql).all(...args).map(row=>row.detail)};
-const actorMatches=measure('primary-key-actor-observation-count',()=>db.prepare(forcedSql).get(...args).count);
-const stat=file=>{try{return fs.statSync(file).size;}catch{return 0;}};
-const disk=fs.statfsSync(path.dirname(file));
-const axur=state(`axur-import-v1:${owner}`);
-const news=state('news-current-cycle'),sync=state('news-sync');
-const aliasRevisions=measure('actor-alias-revision-count',()=>db.prepare("SELECT COUNT(*) count FROM intelligence_state WHERE id LIKE 'actor-aliases-v1:%'").get().count);
-const reportCaches=measure('axur-insight-cache-count',()=>db.prepare('SELECT COUNT(*) count FROM intelligence_state WHERE id LIKE ?').get(`axur-report-v1:${owner}:%`).count);
-db.close();
-const http=[];
-for(const endpoint of ['/api/vendors/status','/api/actors/G1024']){
-  const start=performance.now();
-  try{const response=await fetch(`http://127.0.0.1:3001${endpoint}`,{signal:AbortSignal.timeout(20000)});const body=await response.arrayBuffer();http.push({endpoint,status:response.status,ms:Math.round(performance.now()-start),bytes:body.byteLength});}
-  catch{http.push({endpoint,status:'timeout-or-unavailable',ms:Math.round(performance.now()-start)});}
-}
-console.log(JSON.stringify({at:new Date().toISOString(),readOnly:true,host:{cpus:os.cpus().length,loadAverage:os.loadavg(),memoryBytes:os.totalmem(),freeMemoryBytes:os.freemem(),freeDiskBytes:disk.bavail*disk.bsize},
-  storage:{databaseBytes:stat(file),walBytes:stat(file+'-wal'),shmBytes:stat(file+'-shm')},providers,measurements,plans,actorMatches,aliasRevisions,reportCaches,
-  axur,news:news?{phase:news.phase,startedAt:news.startedAt,updatedAt:news.updatedAt,stages:news.stages,memory:news.memory}:null,newsSync:sync,http,schema},null,2));
+  if(login!=='kkroth0')throw Error('Unexpected account');
+  const start=Date.now();
+  try{
+    const range={from:'2026-12-11T03:00:00.000Z',to:'2026-12-19T02:59:59.999Z'};
+    const q=new URLSearchParams({...range,dataset:'news',format:'json'});
+    const response=await fetch('http://127.0.0.1:3001/api/news/export?'+q,{headers,signal:AbortSignal.timeout(150000)});
+    console.error('Export HTTP',response.status,'ms',Date.now()-start);
+    if(!response.ok)throw Error();
+    const data=await response.json();
+    if(data.dataset!=='news'||data.range?.from!==range.from||data.range?.to!==range.to||!data.rows?.length||data.rows.length!==data.count)throw Error();
+    const cert=Buffer.from('LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUVLVENDQXBHZ0F3SUJBZ0lVWnF1cWpXaXN4ZWtkS0NqTEdGc3ZkTnczRUpzd0RRWUpLb1pJaHZjTkFRRUwKQlFBd0pERWlNQ0FHQTFVRUF3d1pURzlqWVd3Z1pYaHdiM0owSUhabGNtbG1hV05oZEdsdmJqQWVGdzB5TmpFeQpNVGd5TURRMU16aGFGdzB5TmpFeU1Ua3lNRFExTXpoYU1DUXhJakFnQmdOVkJBTU1HVXh2WTJGc0lHVjRjRzl5CmRDQjJaWEpwWm1sallYUnBiMjR3Z2dHaU1BMEdDU3FHU0liM0RRRUJBUVVBQTRJQmp3QXdnZ0dLQW9JQmdRREMKcVNGQnJsZjNpZXErZkk5SFA4NXd1UHZwd2Z1NFlnMkJyWU9ERm5nWE9xcDFMallHK2dCSE1OWHF3OFowN3E2bQo2VTAyRzk2UjY4Sk9XR0IzSVFEOHNnVGpNUjgwVDNtY1lNRW1BK3NjWC9Qb1F0Q3ZZSURIdk5SVG95bmk4bXBTCk5hb3ZNV2UxU1RYRWJuTXNjV2tFZ2hVTkN0bmRYMzVoem56MVpudEg0ZTl6cU9BRlZBdHlabXYzRnNGcTZCRzkKVVhzTnJGWHNMV3pkU04xSnRpMFRzRTVaMVNHMzExVThtZzZSSFB0b1l3ZjBpclE2QW1PSDVtNk5WYm1lRHNaWApvMURidmVCNHhZSW1NMzNKU1JYOGFpbzlEU2hSbytlNXVNWEdnTldnMUZzem9HMTFuYU5IR1JBajdVT1RLRngvCjh0THlVK1MrbnNIOHhvNHpuREl2YkROei9hUm1JRmV6ODJpSVZDMGRmSlJEOWRXYXF4b2hWSVdDNXpIcjhhVWIKcWxDenE1blZMK2dVaGlCK00xSzhqbGhJejc0ME16b1RPTlArRjB4cUIzUmpCMy82Y2lHWlNtbnEzM2wxbWlIbwoxYW84WHlMU3dWdzduSUlUdFh5VUhrN29RVGZQU0l3c3BVd1M3b3M5WGZTYTBQM29ScDN6UVdScWZlUjhMVWtDCkF3RUFBYU5UTUZFd0hRWURWUjBPQkJZRUZCTElIankxdHFnbG42dmd0TTlpMFRxckJHc1lNQjhHQTFVZEl3UVkKTUJhQUZCTElIankxdHFnbG42dmd0TTlpMFRxckJHc1lNQThHQTFVZEV3RUIvd1FGTUFNQkFmOHdEUVlKS29aSQpodmNOQVFFTEJRQURnZ0dCQURPLzhWYjFqS29JTk5hb2dNb3pNVVE2UXZMVjF5U3g3K0hhdHVKajNuazRjdFdWCjRCY0RLbDJka3dmdHJuaEozYVB1NGI2L0o1YkxOTStjcjdkdXBCakhtamZ0TTBaNlZMS1RXa3gyLzk3VVZJb3MKZGM0TjBaYkR6RE1sS2RmV0tFbWQ3c3pEcVBXcGJheXB0RzF5VzBWNitJNTBTaXVoTGNoSGZMd2JLVHdlMGtaawpBVFN1U2U2MXZSUVFxTWFTTURackpNR0xGOVF0eDU1K1loY1V6Zysza29ZMk5DYUxpcTBRaGtITGdzSmJjazlVCkFmNTlLSnVkd001RzJRZXkyNWRpOEFvNUxFTlVqNFNEN1V3YjhJQ0tuZ0dXa1JkRnNMQmREZ3IwMDRCYWZMRlMKTEJwWDV4UThwM2ZRZHFqUmxxeVNOQlVXT1BZbGhNcWx5R0F5ZkI5eXh5TC94NHNHclZZTnMrWGtjUkp4V1UwUAovK0V4UWZEajRDbUZmV2dIcXFGcjE0QkFNdTRTMU5MODkyOG5ndFlrQXNrRC81TlFpWU52MGZsR0x5N1RsTFQvClRpRXNMSFFJMGdnV1d4bjB2Y3pDZWlXekNJYVd6RnZjZkpjMFFDVmtJUnFjYkdmUWROcnZmTHdGaHdyc2ZvMjcKSy92T2NUK1h4RmV0U2dxc1N3PT0KLS0tLS1FTkQgQ0VSVElGSUNBVEUtLS0tLQo=','base64');
+    const {spawnSync}=await import('node:child_process');
+    const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'validate-export-'));
+    try {
+      const file=path.join(tmp,'recipient.pem');
+      fs.writeFileSync(file,cert);
+      const result=spawnSync('openssl',['cms','-encrypt','-binary','-aes-256-gcm','-outform','DER',file],{input:JSON.stringify(data),maxBuffer:32*1024*1024});
+      if(result.status!==0||!result.stdout?.length)throw Error();
+      process.stdout.write(result.stdout);
+      console.error('Verified records',data.count);
+    } finally {fs.rmSync(tmp,{recursive:true,force:true});}
+  } catch(e){console.error('Export failed',e.name,Date.now()-start);process.exitCode=1;}
+}else throw Error('Use UI mode');
