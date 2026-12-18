@@ -59,34 +59,51 @@ if(process.argv[4]==='ui'){
   const body=Buffer.from(JSON.stringify({sub:owner,login,exp:Math.floor(Date.now()/1000)+240})).toString('base64url');
   const signature=crypto.createHmac('sha256',env.SESSION_SECRET).update(body).digest('base64url');
   const headers={Cookie:`ts_session=${body}.${signature}`};
-  if(login!=='kkroth0')throw Error('Unexpected account');
-  const start=Date.now();
-  try{
-    const range={from:'2026-12-11T03:00:00.000Z',to:'2026-12-19T02:59:59.999Z'};
-    const q=new URLSearchParams({...range,dataset:'news',format:'json',poll:'1'});
-    const signal=AbortSignal.timeout(210000);
-    let response;
-    do{
-      response=await fetch('http://127.0.0.1:3001/api/news/export?'+q,{headers,signal});
-      if(response.status===202){
-        await response.body?.cancel();
+  const url='http://127.0.0.1:3001/api/news/export?'+new URLSearchParams({
+    from:'2026-12-11T03:00:00.000Z',to:'2026-12-19T02:59:59.999Z',dataset:'news',format:'json',poll:'1'
+  });
+  const started=performance.now(),signal=AbortSignal.timeout(210000);
+  const elapsed=()=>Math.round(performance.now()-started);
+  try {
+    for (;;) {
+      const r=await fetch(url,{headers,signal});
+      console.log('Export status',r.status,elapsed());
+      if(r.status===202){
+        await r.body?.cancel();
         await new Promise(resolve=>setTimeout(resolve,3000));
+        continue;
       }
-    }while(response.status===202);
-    console.error('Export HTTP',response.status,'ms',Date.now()-start);
-    if(!response.ok)throw Error();
-    const data=await response.json();
-    if(data.dataset!=='news'||data.range?.from!==range.from||data.range?.to!==range.to||!data.rows?.length||data.rows.length!==data.count)throw Error();
-    const cert=Buffer.from('LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUVLVENDQXBHZ0F3SUJBZ0lVUm1kSktHM0twT3V5eTlPd2lkcFhpM1FvWlRjd0RRWUpLb1pJaHZjTkFRRUwKQlFBd0pERWlNQ0FHQTFVRUF3d1pURzlqWVd3Z1pYaHdiM0owSUhabGNtbG1hV05oZEdsdmJqQWVGdzB5TmpFeQpNVGd5TVRFd01EVmFGdzB5TmpFeU1Ua3lNVEV3TURWYU1DUXhJakFnQmdOVkJBTU1HVXh2WTJGc0lHVjRjRzl5CmRDQjJaWEpwWm1sallYUnBiMjR3Z2dHaU1BMEdDU3FHU0liM0RRRUJBUVVBQTRJQmp3QXdnZ0dLQW9JQmdRQ3YKSEEzdVVGc3JPRUdiVG5aM0d6cU5ZUGNqZ3E3TnJYUWs2TWUyc2ZwMUNad3NaNUlyYnN6V0NkdkJGck5wcjBkbwpCdGp0NXZnNjNMbitaYmI0SlQ5TEl6M3hJVForQzdjREF6MnM3T2lBVk9oWXF2QllPU1hKQWwvZGdub2dLZU10CjI4QmFncndrU1cwcUVpRCtnU2JyZ1lQRG5zaXp2MGF0WUJ4OHZOd3BZcWI1LzNyY1BaYXF5aGRJWkVKbHRCQlIKMmFDcENIZGM1VDg2WXBFT2hrYWxjeXl3ZWJUNzNrYkF3NW4zc0lvK3ZVTXE5bVNnNFNBaHdzaUJoNUpLVk5iaApBWmsxd24rdXVHQVBtS1hzTVZKQkwvU1BrclUwVzJydEpTcUdPMWxGNzJFY0pzQ1hjUWlTaC9WWFZwTWhUY0ZJCjFYSWcvdFNyaTUwQXFFN0NOU0VqK244R2tLd0Rjd2hhOTBNSXVDQkgzQURMajhPaDRkQ1U5ZHZZd25YSDloN20KY2xHb1k5M2NoS1huc2dzai82bVN4Rmo2b25KRGxZOTQ1MVkvZXFrM0hKUzJBQXFZUmpOdXRqYmRWVjVXd2huTgpIRHg1TnUwdG1aNDYra0E4bjlQdlQ0Rk5OM3ZoWjhoRksyWlNGVmNrQ3E5R2NMS3JXNUFHYVgydXRRdWw0Z1VDCkF3RUFBYU5UTUZFd0hRWURWUjBPQkJZRUZFaDVoMkovSEU4b1FxU05INVlHMm5ueGpJQWNNQjhHQTFVZEl3UVkKTUJhQUZFaDVoMkovSEU4b1FxU05INVlHMm5ueGpJQWNNQThHQTFVZEV3RUIvd1FGTUFNQkFmOHdEUVlKS29aSQpodmNOQVFFTEJRQURnZ0dCQUZOYm5DNzllQWpaOHNrSzRkd01JQ1NpSnJQbjVsT3lIdXFGM1ovdWFCR1AyTTNZClVSd2tWV1NudHpoR3d6c08yUWhjOENvc05YaFFoL0ppZDhlMnNiOFhkM2dLdEFsSFpndGgyOUZsS3ZZMzdRTngKVEx0a1ZQQXdNRk1MNUtlQ1F4amtVU1l4L3FnSzFVWjlpQkthaVh2L01tUmU4MlVTS2JqZllobmRiU2d0UHVwZgpscGVuZFUrbVRleFNEdWtPZXdwdVB6SCszbktWME81WFdMNnpaNExidGFsR1pwV1MvWmExNkh4ZHlPbmVKOTd6CnkzenlqZ09hVFA4TGVCeXg3MW1sUkFNRWxLd0NDbmU1Q3A2eklteVVTd21iMDk1VkI1SHdHSjNjM3NranAydFQKVlQ4cE1CUkJnMGJMNlBFTmlKZU9sVTIrdHZmQnRzK29mV0x5UlZyNWhScjFyZUZBV3lCVlowbk1Ydy81aHc4MApTWXd4d2VUREEveHhSeU1uZit1VGdpRzRyWklydG5vdTZCd042ZEV4Umo1blpva3VJUHhwQWVMTHAvVko2SzI5Cm5vVnN4aHFVY2JzNWRIVUs1TXpudUplZDRhZkhJNExVSXd1TTl4YjZRY1g1Rk11ZEFsakdKWm9oT3dyYms1UmgKcnFPeW5DUHYydlZVSjZkL2JBPT0KLS0tLS1FTkQgQ0VSVElGSUNBVEUtLS0tLQo=','base64');
-    const {spawnSync}=await import('node:child_process');
-    const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'validate-export-'));
-    try {
-      const file=path.join(tmp,'recipient.pem');
-      fs.writeFileSync(file,cert);
-      const result=spawnSync('openssl',['cms','-encrypt','-binary','-aes-256-gcm','-outform','DER',file],{input:JSON.stringify(data),maxBuffer:32*1024*1024});
-      if(result.status!==0||!result.stdout?.length)throw Error();
-      process.stdout.write(result.stdout);
-      console.error('Verified records',data.count);
-    } finally {fs.rmSync(tmp,{recursive:true,force:true});}
-  } catch(e){console.error('Export failed',e.name,Date.now()-start);process.exitCode=1;}
-}else throw Error('Use UI mode');
+      if(!r.ok)throw Error();
+      const data=await r.json();
+      if(data.dataset!=='news'||!data.count||data.count!==data.rows?.length||new Set(data.rows.map(row=>row.url)).size!==data.count)throw Error();
+      console.log('Validated export',data.count,elapsed());
+      break;
+    }
+  }catch(e){console.error('Export failure',e.name,elapsed());process.exitCode=1;}
+}else {
+const providers=measure('provider-counts',()=>db.prepare('SELECT provider,COUNT(*) observations FROM observations WHERE scope IN (?,?) GROUP BY provider').all('global',owner));
+const schema=db.prepare("SELECT name,sql FROM sqlite_master WHERE type='index' AND tbl_name IN ('observations','entity_links','indicators') AND sql IS NOT NULL").all();
+const predicate="o.scope IN (?,?) AND o.provider<>'news'",args=['global',owner,'actor','G1024'];
+const oldSql=`SELECT COUNT(*) count FROM observations o WHERE ${predicate} AND EXISTS(SELECT 1 FROM entity_links e WHERE e.observation=o.id AND e.kind=? AND e.entity=?)`;
+const newSql=`SELECT COUNT(*) count FROM observations o WHERE ${predicate} AND o.id IN (SELECT observation FROM entity_links WHERE kind=? AND entity=?)`;
+const forcedSql=newSql.replace('observations o WHERE','observations o INDEXED BY sqlite_autoindex_observations_1 WHERE');
+const plans={before:db.prepare('EXPLAIN QUERY PLAN '+oldSql).all(...args).map(row=>row.detail),filtered:db.prepare('EXPLAIN QUERY PLAN '+newSql).all(...args).map(row=>row.detail),after:db.prepare('EXPLAIN QUERY PLAN '+forcedSql).all(...args).map(row=>row.detail)};
+const actorMatches=measure('primary-key-actor-observation-count',()=>db.prepare(forcedSql).get(...args).count);
+const stat=file=>{try{return fs.statSync(file).size;}catch{return 0;}};
+const disk=fs.statfsSync(path.dirname(file));
+const axur=state(`axur-import-v1:${owner}`);
+const news=state('news-current-cycle'),sync=state('news-sync');
+const aliasRevisions=measure('actor-alias-revision-count',()=>db.prepare("SELECT COUNT(*) count FROM intelligence_state WHERE id LIKE 'actor-aliases-v1:%'").get().count);
+const reportCaches=measure('axur-insight-cache-count',()=>db.prepare('SELECT COUNT(*) count FROM intelligence_state WHERE id LIKE ?').get(`axur-report-v1:${owner}:%`).count);
+db.close();
+const http=[];
+for(const endpoint of ['/api/vendors/status','/api/actors/G1024']){
+  const start=performance.now();
+  try{const response=await fetch(`http://127.0.0.1:3001${endpoint}`,{signal:AbortSignal.timeout(20000)});const body=await response.arrayBuffer();http.push({endpoint,status:response.status,ms:Math.round(performance.now()-start),bytes:body.byteLength});}
+  catch{http.push({endpoint,status:'timeout-or-unavailable',ms:Math.round(performance.now()-start)});}
+}
+console.log(JSON.stringify({at:new Date().toISOString(),readOnly:true,host:{cpus:os.cpus().length,loadAverage:os.loadavg(),memoryBytes:os.totalmem(),freeMemoryBytes:os.freemem(),freeDiskBytes:disk.bavail*disk.bsize},
+  storage:{databaseBytes:stat(file),walBytes:stat(file+'-wal'),shmBytes:stat(file+'-shm')},providers,measurements,plans,actorMatches,aliasRevisions,reportCaches,
+  axur,news:news?{phase:news.phase,startedAt:news.startedAt,updatedAt:news.updatedAt,stages:news.stages,memory:news.memory}:null,newsSync:sync,http,schema},null,2));
+
+}
