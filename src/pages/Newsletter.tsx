@@ -725,7 +725,7 @@ const Newsletter = () => {
                   profiles={orgProfiles} profileId={orgProfileId} onProfileChange={id => { setOrgProfileId(id); if (!id) setOrgOnly(false); }}
                   hasContext={Boolean(orgModel)} orgOnly={orgOnly} onOrgOnlyChange={setOrgOnly} onClear={clearFilters}
                 />
-                <NewsExportDialog pt={language === 'pt'} view={newsView} />
+                <NewsExportDialog key={auth.login} pt={language === 'pt'} view={newsView} items={advisories} />
                 <Button
                   disabled={!showFeed || !newsCacheKey || loadingNews || isRefreshingNews}
                   onClick={() => loadNews()}

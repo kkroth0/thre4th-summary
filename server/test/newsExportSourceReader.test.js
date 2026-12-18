@@ -4,7 +4,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createFeedCache } from '../feedCollector.js';
-import { createNewsExportSourceReader } from '../newsExportSourceReader.js';
+import { createNewsExportSourceReader, waitForExportSources } from '../newsExportSourceReader.js';
+
+test('polling waits for all sources, reuses the same build and distinguishes zero rows from a timeout', async () => {
+    let release;
+    const pending = new Promise(resolve => { release = resolve; });
+    assert.equal(await waitForExportSources(pending, 1), null);
+    release([]);
+    assert.deepEqual(await waitForExportSources(pending), []);
+    await assert.rejects(waitForExportSources(Promise.reject(new Error('source error'))), /source error/);
+});
 
 test('concurrent source exports share worker metadata and never return a partial build', async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'news-export-reader-'));

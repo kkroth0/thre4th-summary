@@ -62,6 +62,13 @@ test('monitoring applies equally to live, archived and retained publications wit
     assert.equal(select({ current: [microsoft], preferences: { mode: 'selected', vendorIds: [] } }).publications.length, 0);
 });
 
+test('an archived date outside the range suppresses duplicate live, story and RSS rows', () => {
+    const recent = row('old');
+    const archive = [row('old', { pubDate: '2026-02-01T00:00:00.000Z' })];
+    const result = select({ archive, current: [recent], stories: [{ id: 'a', sources: [recent] }], sourceCache: [recent] });
+    assert.deepEqual(result.publications, []);
+});
+
 test('weekly exports include every archived page and preserve source IOC evidence', () => {
     const archive = Array.from({ length: 5001 }, (_, index) => row(`https://research.example/${index}`, { iocs: { ips: [`192.0.2.${index % 254 + 1}`] } }));
     const { publications } = select({ archive });

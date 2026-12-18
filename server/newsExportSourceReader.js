@@ -24,7 +24,7 @@ export function createNewsExportSourceReader(directory) {
                 else { entry.expires = Date.now() + 300_000; resolve(rows); }
             };
             const failure = () => Object.assign(new Error('A leitura do histórico não terminou. Tente novamente em instantes.'), { status: 503 });
-            const timer = setTimeout(() => finish(failure()), 90_000);
+            const timer = setTimeout(() => finish(failure()), 180_000);
             worker.once('message', result => finish(Array.isArray(result.rows) ? null : failure(), result.rows));
             worker.once('error', () => finish(failure()));
             worker.once('exit', () => { if (!settled) finish(failure()); });
@@ -32,4 +32,17 @@ export function createNewsExportSourceReader(directory) {
         cached = entry;
         return entry.promise;
     };
+}
+
+// A poll never cancels the shared build. The next request reuses its result
+// and applies the authenticated account's current monitoring preferences.
+export async function waitForExportSources(pending, waitMs = 3000) {
+    let timer;
+    try {
+        return await Promise.race([pending, new Promise(resolve => {
+            timer = setTimeout(() => resolve(null), waitMs);
+        })]);
+    } finally {
+        clearTimeout(timer);
+    }
 }

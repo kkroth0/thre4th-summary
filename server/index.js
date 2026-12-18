@@ -107,7 +107,7 @@ import { durableArticleCache } from './newsPersistence.js';
 import { createSqliteNewsStores } from './sqliteNewsStores.js';
 import { newsExportQuery, newsExportRows, newsExportCsv } from './newsExport.js';
 import { selectNewsExportPublications } from './newsExportSelection.js';
-import { createNewsExportSourceReader } from './newsExportSourceReader.js';
+import { createNewsExportSourceReader, waitForExportSources } from './newsExportSourceReader.js';
 
 import { VENDOR_CATALOG } from './vendorCatalog.js';
 import { createNewsMonitoringStore, filterMonitoredNews, filterMonitoredStories } from './newsMonitoring.js';
@@ -1453,9 +1453,15 @@ app.get('/api/news/archive', requirePremium, (req, res) => {
 app.get('/api/news/export', requirePremium, async (req, res) => {
     try {
         const options = newsExportQuery(req.query);
-        const sourceCache = options.dataset === 'news' ? await readNewsExportSources([
-            ...effectiveFeeds(), ...SCRAPE_SOURCES.filter(source => !feedOverrides.disabled.includes(source.url)),
-        ]) : [];
+        let sourceCache = [];
+        if (options.dataset === 'news') {
+            const pending = readNewsExportSources([
+                ...effectiveFeeds(), ...SCRAPE_SOURCES.filter(source => !feedOverrides.disabled.includes(source.url)),
+            ]);
+            sourceCache = req.query.poll === '1' ? await waitForExportSources(pending) : await pending;
+            if (sourceCache === null) return res.status(202).set('Retry-After', '3').json({ pending: true });
+        }
+        if (res.destroyed) return;
         // Use the same available publications as the feed, without UI pagination.
         const { publications } = selectNewsExportPublications({
             current: memoryCache.newsletter.data || [], archive: newsArchiveStore.all(), stories: newsStoryStore.all(), sourceCache,

@@ -15,7 +15,7 @@ type Column = [string, string, number];
 type ExcelFactory = { Workbook: new () => ExcelJS.Workbook };
 const bulkSnapshots = new WeakMap<ExcelJS.Workbook,BulkAnalysis>();
 export const bulkWorkbookSnapshot = (workbook:ExcelJS.Workbook) => bulkSnapshots.get(workbook);
-export interface NewsExcelPayload { dataset: string; range: { from: string; to: string }; rows: RecordRow[]; generatedAt?: string; report?: OtReportContext }
+export interface NewsExcelPayload { loadedOnly?: boolean; dataset: string; range: { from: string; to: string }; rows: RecordRow[]; generatedAt?: string; report?: OtReportContext }
 export const valueText = (value: unknown): string => value == null ? '' : typeof value === 'object'
   // JSON Unicode escapes preserve astral characters through ExcelJS's UTF-8
   // serialization chunks. JSON.parse restores the original provider payload.
@@ -99,7 +99,7 @@ export function buildNewsExcelWorkbook(payload: NewsExcelPayload, ExcelLib: Exce
     { key: 'Registros exportados', value: payload.rows.length },
     ...(isIocs ? [{ key: 'Indicadores únicos', value: new Set(payload.rows.map(row => row.indicator)).size }] : []),
     { key: 'Gerado em (ISO)', value: payload.generatedAt || new Date().toISOString() },
-    { key: 'Escopo', value: 'Todas as páginas do período autorizado, conforme as fontes e permissões da conta.' },
+    { key: 'Escopo', value: payload.loadedOnly ? 'Somente publicações carregadas no navegador. O histórico do período pode estar incompleto.' : 'Todas as páginas do período autorizado, conforme as fontes e permissões da conta.' },
   ]);
   return wb;
 }

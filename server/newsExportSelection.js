@@ -6,23 +6,32 @@ const timestamp = value => typeof value === 'string' && value.trim() ? Date.pars
 // Export the same available publications as the feed. A restored RSS snapshot
 // can be visible before its next successful archive commit.
 export function selectNewsExportPublications({ current = [], archive = [], stories = [], sourceCache = [], preferences, from, to }) {
+    const start = Date.parse(from), end = Date.parse(to);
+    // Archive dates override live and story dates. Skip older documents before
+    // copying their full evidence, but keep their URLs reserved against RSS.
+    const outside = new Set();
+    for (const row of archive) {
+        const date = timestamp(row?.pubDate);
+        if (date < start || date > end) outside.add(row.link);
+    }
     const byLink = new Map();
     const remember = row => {
-        if (row?.link) byLink.set(row.link, byLink.has(row.link) ? { ...byLink.get(row.link), ...row } : row);
+        if (row?.link && !outside.has(row.link)) byLink.set(row.link, byLink.has(row.link) ? { ...byLink.get(row.link), ...row } : row);
     };
     // Retained source documents can recover a gap in the live snapshot. Never
     // copy a story's aggregate dates, IOCs or entities onto its publications.
-    for (const story of stories) for (const source of story.sources || []) remember({ ...source, storyId: story.id });
+    for (const story of stories) for (const source of story.sources || []) {
+        if (!outside.has(source.link)) remember({ ...source, storyId: story.id });
+    }
     current.forEach(remember);
     // Persisted evidence revisions remain authoritative for duplicate URLs.
     archive.forEach(remember);
     const pending = new Set();
-    for (const row of sourceCache) if (!byLink.has(row.link)) {
+    for (const row of sourceCache) if (!outside.has(row.link) && !byLink.has(row.link)) {
         byLink.set(row.link, row);
         pending.add(row.link);
     }
 
-    const start = Date.parse(from), end = Date.parse(to);
     const raw = [...byLink.values()].flatMap(row => {
         let time = timestamp(row.pubDate);
         if (!Number.isFinite(time)) {

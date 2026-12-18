@@ -64,3 +64,12 @@ test('OT Patch Day Excel retains versions, fixes, matches, source status and per
   for (const value of ['BMXNOE0110', 'Upgrade to 6.80', 'model', 'schneider', 'CVE-2025-6625']) assert.ok(text.includes(value));
   assert.ok(JSON.stringify(restored.getWorksheet('Fontes e critérios')!.getSheetValues()).includes('2026-08-31'));
 });
+
+test('local Excel downloads clearly state partial coverage in the saved workbook', async () => {
+  const wb = buildNewsExcelWorkbook({ ...payload(), loadedOnly: true }, Excel);
+  const saved = new Excel.Workbook();
+  await saved.xlsx.load(await wb.xlsx.writeBuffer());
+  const summary = JSON.stringify(saved.getWorksheet('Resumo')!.getSheetValues());
+  assert.match(summary, /pode estar incompleto/);
+  assert.doesNotMatch(summary, /Todas as páginas/);
+});
